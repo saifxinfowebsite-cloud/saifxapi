@@ -11,10 +11,16 @@ app = FastAPI(title="SafeX API")
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_FILE = BASE_DIR / "index.html"
 
+OWNER_SECURITY_CODE = "82949386037858894813"
+
 
 class LookupRequest(BaseModel):
     query: str
     lookup_type: Optional[str] = "mobile"
+
+
+class OwnerLoginRequest(BaseModel):
+    code: str
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -22,7 +28,7 @@ async def serve_dashboard():
     if INDEX_FILE.exists():
         return INDEX_FILE.read_text(encoding="utf-8")
     return HTMLResponse(
-        content="<h1>SafeX API Running</h1><p>index.html not found in repository root.</p>",
+        content="<h1>SafeX API Running</h1>",
         status_code=200,
     )
 
@@ -32,13 +38,23 @@ async def health_check():
     return {"status": "ok", "service": "safexapi"}
 
 
+@app.post("/owner-login")
+async def owner_login(payload: OwnerLoginRequest):
+    if payload.code.strip() == OWNER_SECURITY_CODE:
+        return {"success": True, "message": "Access Granted"}
+    return JSONResponse(
+        status_code=401,
+        content={"success": False, "message": "Invalid Owner Code!"},
+    )
+
+
 @app.post("/api/lookup")
-async def lookup_endpoint(payload: LookupRequest) -> Dict[str, Any]:
+async def lookup_endpoint(payload: LookupRequest):
     return {
         "success": True,
         "type": payload.lookup_type,
         "query": payload.query,
-        "message": "Endpoint ready. Connect your data source or logic here.",
+        "message": "Endpoint ready. Connect lookup logic.",
     }
 
 
@@ -55,4 +71,4 @@ if __name__ == "__main__":
 
     port = int(os.environ.get("PORT", 8000))
     uvicorn.run("main:app", host="0.0.0.0", port=port)
-  
+    
