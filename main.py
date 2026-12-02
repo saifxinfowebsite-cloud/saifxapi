@@ -1,8 +1,9 @@
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-import zipfile
 import io
 import os
+import zipfile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse
 
 app = FastAPI()
 
@@ -14,30 +15,41 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-@app.get("/")
-def read_root():
-    return {"message": "Welcome to the Zip Inspector API"}
+
+@app.get("/", response_class=HTMLResponse)
+async def read_root():
+    for path in ("index.html", "templates/index.html", "static/index.html"):
+        if os.path.exists(path):
+            return FileResponse(path)
+    raise HTTPException(status_code=404, detail="index.html not found.")
+
 
 @app.post("/inspect-zip")
 async def inspect_zip(
     file: UploadFile = File(...),
-    password: str = Form(None)
+    password: str | None = Form(None),
 ):
-    if not file.filename.endswith(".zip"):
-        raise HTTPException(status_code=400, detail="Invalid file type. Please upload a ZIP file.")
-    
+    if not file.filename or not file.filename.endswith(".zip"):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid file type. Please upload a ZIP file.",
+        )
+
     try:
         contents = await file.read()
         zip_buffer = io.BytesIO(contents)
-        
+
         with zipfile.ZipFile(zip_buffer) as zf:
             if password:
-                zf.setpassword(password.encode('utf-8'))
-            
+                zf.setpassword(password.encode("utf-8"))
+
             file_list = []
             for member in zf.infolist():
+                if member.is_dir():
+                    continue
+
+                is_encrypted = bool(member.flag_bits & 0x1)
                 try:
-                    is_encrypted = member.flag_bits & 0x1
                     if is_encrypted and not password:
                         status = "Encrypted (Password Required)"
                     else:
@@ -45,23 +57,31 @@ async def inspect_zip(
                         status = "Accessible"
                 except RuntimeError:
                     status = "Encrypted (Wrong Password)"
-                except Exception as e:
-                    status = f"Error: {str(e)}"
-                
+                except Exception as exc:
+                    status = f"Error: {str(exc)}"
+
                 file_list.append({
                     "filename": member.filename,
                     "file_size": member.file_size,
-                    "status": status
+                    "compressed_size": member.compress_size,
+                    "is_encrypted": is_encrypted,
+                    "status": status,
                 })
-                
-        return {"filename": file.filename, "files": file_list}
-        
+
+        return {
+            "filename": file.filename,
+            "total_files": len(file_list),
+            "files": file_list,
+        }
+
     except zipfile.BadZipFile:
         raise HTTPException(status_code=400, detail="Corrupted ZIP file.")
-    except RuntimeError as e:
-        if "Bad password" in str(e):
+    except RuntimeError as exc:
+        if "Bad password" in str(exc):
             raise HTTPException(status_code=400, detail="Incorrect password.")
-        raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Internal Server Error: {str(exc)}"
+        )
         
