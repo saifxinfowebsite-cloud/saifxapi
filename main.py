@@ -1,5 +1,7 @@
 import io
 import os
+import shutil
+import uuid
 import zipfile
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,13 +17,74 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+UPLOAD_DIR = "uploads"
+CHUNK_DIR = "chunks"
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+os.makedirs(CHUNK_DIR, exist_ok=True)
+
+
+def _find_index_html() -> str | None:
+    for path in ("index.html", "templates/index.html", "static/index.html"):
+        if os.path.exists(path):
+            return path
+    return None
+
 
 @app.get("/", response_class=HTMLResponse)
 async def read_root():
-    for path in ("index.html", "templates/index.html", "static/index.html"):
-        if os.path.exists(path):
-            return FileResponse(path)
+    index_path = _find_index_html()
+    if index_path:
+        return FileResponse(index_path)
     raise HTTPException(status_code=404, detail="index.html not found.")
+
+
+@app.post("/upload-chunk")
+@app.post("/api/upload-chunk")
+@app.post("/upload/chunk")
+async def upload_chunk(
+    file: UploadFile = File(...),
+    chunk_index: int = Form(0),
+    total_chunks: int = Form(1),
+    upload_id: str = Form(default=""),
+    filename: str = Form(default=""),
+    dataset_name: str = Form(default=""),
+    password: str | None = Form(default=None),
+):
+    if not file:
+        raise HTTPException(status_code=400, detail="Chunk file missing.")
+
+    session_id = upload_id.strip() or uuid.uuid4().hex
+    safe_name = os.path.basename(filename or file.filename or f"{session_id}.zip")
+    session_folder = os.path.join(CHUNK_DIR, session_id)
+    os.makedirs(session_folder, exist_ok=True)
+
+    chunk_path = os.path.join(session_folder, f"chunk_{chunk_index:06d}")
+    data = await file.read()
+    with open(chunk_path, "wb") as f:
+        f.write(data)
+
+    received_chunks = sorted(os.listdir(session_folder))
+    is_complete = len(received_chunks) >= total_chunks
+
+    final_path = None
+    if is_complete:
+        final_name = f"{dataset_name.strip()}_{safe_name}" if dataset_name.strip() else safe_name
+        final_path = os.path.join(UPLOAD_DIR, final_name)
+        with open(final_path, "wb") as outfile:
+            for part in received_chunks:
+                with open(os.path.join(session_folder, part), "rb") as infile:
+                    outfile.write(infile.read())
+        shutil.rmtree(session_folder, ignore_errors=True)
+
+    return {
+        "status": "completed" if is_complete else "chunk_received",
+        "upload_id": session_id,
+        "chunk_index": chunk_index,
+        "total_chunks": total_chunks,
+        "completed": is_complete,
+        "filename": safe_name,
+        "saved_path": final_path,
+    }
 
 
 @app.post("/inspect-zip")
