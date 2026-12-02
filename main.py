@@ -1,54 +1,67 @@
-import io
-import zipfile
-from typing import Optional
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+import zipfile
+import io
+import os
 
 app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+@app.get("/")
+def read_root():
+    return {"message": "Welcome to the Zip Inspector API"}
+
 @app.post("/inspect-zip")
 async def inspect_zip(
-    zip_password: Optional[str] = Form(None),
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    password: str = Form(None)
 ):
     if not file.filename.endswith(".zip"):
-        raise HTTPException(status_code=400, detail="Only .zip files are supported.")
-    
-    zip_bytes = await file.read()
-    password_bytes = zip_password.encode('utf-8') if zip_password else None
-    
-    file_info = []
+        raise HTTPException(status_code=400, detail="Invalid file type. Please upload a ZIP file.")
     
     try:
-        with zipfile.ZipFile(io.BytesIO(zip_bytes), 'r') as zf:
+        contents = await file.read()
+        zip_buffer = io.BytesIO(contents)
+        
+        with zipfile.ZipFile(zip_buffer) as zf:
+            if password:
+                zf.setpassword(password.encode('utf-8'))
+            
+            file_list = []
             for member in zf.infolist():
-                if member.is_dir() or member.filename.startswith('__MACOSX'):
-                    continue
-                file_info.append({
+                try:
+                    is_encrypted = member.flag_bits & 0x1
+                    if is_encrypted and not password:
+                        status = "Encrypted (Password Required)"
+                    else:
+                        zf.read(member.filename)
+                        status = "Accessible"
+                except RuntimeError:
+                    status = "Encrypted (Wrong Password)"
+                except Exception as e:
+                    status = f"Error: {str(e)}"
+                
+                file_list.append({
                     "filename": member.filename,
-                    "size_bytes": member.file_size,
-                    "compressed_size": member.compress_size
+                    "file_size": member.file_size,
+                    "status": status
                 })
                 
-            if not file_info:
-                raise HTTPException(status_code=400, detail="No valid files found in ZIP.")
-                    
-    except RuntimeError as e:
-        if "password" in str(e).lower():
-            raise HTTPException(status_code=401, detail="Incorrect ZIP password.")
-        raise HTTPException(status_code=400, detail="Archive error.")
+        return {"filename": file.filename, "files": file_list}
+        
     except zipfile.BadZipFile:
         raise HTTPException(status_code=400, detail="Corrupted ZIP file.")
-
-    return {
-        "status": "inspection_success",
-        "files": file_info
-    }
-    
+    except RuntimeError as e:
+        if "Bad password" in str(e):
+            raise HTTPException(status_code=400, detail="Incorrect password.")
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Internal Server Error: {str(e)}")
+        
