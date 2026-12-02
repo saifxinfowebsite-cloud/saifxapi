@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SafeX API — Admin Control Panel</title>
+    <style>
+        * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+        body { background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }
+        .container { max-width: 720px; margin: 0 auto; }
+        .card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 20px; margin-bottom: 18px; }
+        h2, h3 { margin-top: 0; color: #38bdf8; }
+        label { display: block; font-size: 13px; color: #cbd5e1; margin-bottom: 6px; margin-top: 12px; }
+        input, select { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #fff; font-size: 14px; }
+        button { width: 100%; padding: 12px; margin-top: 16px; border: none; border-radius: 8px; background: #0284c7; color: #fff; font-weight: 600; font-size: 15px; cursor: pointer; }
+        button:hover { background: #0369a1; }
+        button:disabled { background: #475569; cursor: not-allowed; }
+        .hidden { display: none; }
+        .row { display: flex; gap: 10px; align-items: center; margin-top: 12px; }
+        .row input[type="checkbox"] { width: auto; }
+        .badge { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }
+        .ready { background: #065f46; color: #6ee7b7; }
+        .processing { background: #92400e; color: #fcd34d; }
+        .failed { background: #991b1b; color: #fca5a5; }
+        .item { background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; margin-top: 10px; font-size: 14px; }
+        .code-box { background: #020617; padding: 12px; border-radius: 8px; border: 1px dashed #38bdf8; word-break: break-all; margin-top: 12px; font-family: monospace; font-size: 13px; color: #7dd3fc; }
+        .progress-wrap { width: 100%; background: #0f172a; border-radius: 8px; overflow: hidden; height: 12px; margin-top: 12px; border: 1px solid #334155; }
+        .progress-bar { height: 100%; width: 0%; background: #22c55e; transition: width 0.2s; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <!-- Owner Login Section -->
+    <div id="loginCard" class="card">
+        <h2>🔐 SafeX API Owner Login</h2>
+        <label>20-Digit Owner Security Code</label>
+        <input type="password" id="ownerCodeInput" placeholder="Enter your 20-digit code...">
+        <button onclick="loginOwner()">Unlock Dashboard</button>
+        <p id="loginError" style="color: #f87171; font-size: 13px; margin-top: 10px;"></p>
+    </div>
+
+    <!-- Main Dashboard -->
+    <div id="dashboard" class="hidden">
+        <!-- 1. Chunked ZIP Uploader -->
+        <div class="card">
+            <h3>📦 1. Upload Dataset (ZIP)</h3>
+            <label>Dataset Name (e.g., india_db_2026)</label>
+            <input type="text" id="datasetName" placeholder="Only letters, numbers, _ or -">
+            
+            <label>ZIP Password (Optional)</label>
+            <input type="password" id="zipPassword" placeholder="Leave blank if no password">
+            
+            <label>Select ZIP File (Supports Large Files)</label>
+            <input type="file" id="zipFile" accept=".zip">
+            
+            <button id="uploadBtn" onclick="startChunkUpload()">Upload & Process ZIP</button>
+            
+            <div id="progressArea" class="hidden">
+                <div class="progress-wrap"><div id="progressBar" class="progress-bar"></div></div>
+                <p id="uploadStatus" style="font-size: 13px; color: #94a3b8; margin-top: 8px;"></p>
+            </div>
+        </div>
+
+        <!-- 2. Datasets Status -->
+        <div class="card">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+                <h3 style="margin:0;">🗄️ 2. Active Datasets</h3>
+                <button style="width:auto; margin:0; padding:6px 12px; font-size:13px;" onclick="loadDatasets()">Refresh</button>
+            </div>
+            <div id="datasetsList"><p style="color:#94a3b8; font-size:13px;">Loading...</p></div>
+        </div>
+
+        <!-- 3. Generate API Key -->
+        <div class="card">
+            <h3>🔑 3. Create Custom API Key</h3>
+            <label>API Owner Name</label>
+            <input type="text" id="apiOwner" placeholder="e.g., SAIF X AI">
+            
+            <label>Branding / Channel Link</label>
+            <input type="text" id="branding" placeholder="e.g., @SAIFXINFO or t.me/yourchannel">
+            
+            <label>Select Dataset</label>
+            <select id="datasetSelect"></select>
+            
+            <label>Custom Key Name (Optional)</label>
+            <input type="text" id="customKey" placeholder="Leave blank for auto-generated key">
+            
+            <div class="row">
+                <input type="checkbox" id="isUnlimited" onchange="toggleExpiry()">
+                <label for="isUnlimited" style="margin:0;">Unlimited Validity (Never Expires)</label>
+            </div>
+            
+            <div id="expiryFields">
+                <label>Expiry Days</label>
+                <input type="number" id="expiryDays" value="7" min="1">
+                
+                <label>Custom Expiry Message</label>
+                <input type="text" id="expiredMessage" value="⏰ This key has expired">
+            </div>
+            
+            <button onclick="generateApiKey()">Generate API Key & Endpoint</button>
+            <div id="generatedKeyOutput" class="hidden code-box"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+    if (localStorage.getItem("safex_owner_auth") === "true") {
+        showDashboard();
+    }
+
+    async function loginOwner() {
+        const code = document.getElementById("ownerCodeInput").value.trim();
+        const errEl = document.getElementById("loginError");
+        errEl.textContent = "";
+        try {
+            const res = await fetch("/owner-login", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ code })
+            });
+            if (!res.ok) throw new Error("Invalid Owner Code!");
+            localStorage.setItem("safex_owner_auth", "true");
+            showDashboard();
+        } catch (e) {
+            errEl.textContent = e.message;
+        }
+    }
+
+    function showDashboard() {
+        document.getElementById("loginCard").classList.add("hidden");
+        document.getElementById("dashboard").classList.remove("hidden");
+        loadDatasets();
+    }
+
+    async function startChunkUpload() {
+        const fileInput = document.getElementById("zipFile");
+        const datasetName = document.getElementById("datasetName").value.trim();
+        const password = document.getElementById("zipPassword").value;
+        const btn = document.getElementById("uploadBtn");
+        const statusEl = document.getElementById("uploadStatus");
+        const bar = document.getElementById("progressBar");
+
+        if (!datasetName || !fileInput.files.length) {
+            alert("Please enter a dataset name and select a ZIP file.");
+            return;
+        }
+
+        const file = fileInput.files[0];
+        const chunkSize = 2 * 1024 * 1024; // 2MB chunks
+        const totalChunks = Math.ceil(file.size / chunkSize);
+        const uploadId = "up_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+
+        btn.disabled = true;
+        document.getElementById("progressArea").classList.remove("hidden");
+
+        try {
+            for (let i = 0; i < totalChunks; i++) {
+                const start = i * chunkSize;
+                const end = Math.min(file.size, start + chunkSize);
+                const chunk = file.slice(start, end);
+
+                const formData = new FormData();
+                formData.append("upload_id", uploadId);
+                formData.append("chunk_index", i);
+                formData.append("total_chunks", totalChunks);
+                formData.append("dataset_name", datasetName);
+                formData.append("password", password);
+                formData.append("file", chunk, `chunk_${i}`);
+
+                const res = await fetch("/api/upload/chunk", { method: "POST", body: formData });
+                if (!res.ok) throw new Error("Upload failed at chunk " + (i + 1));
+
+                const pct = Math.round(((i + 1) / totalChunks) * 100);
+                bar.style.width = pct + "%";
+                statusEl.textContent = `Uploading: ${pct}% (${i + 1}/${totalChunks} chunks)`;
+            }
+            statusEl.textContent = "✅ Upload complete! Extracting & indexing in background...";
+            setTimeout(loadDatasets, 2000);
+        } catch (err) {
+            statusEl.textContent = "❌ Error: " + err.message;
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function loadDatasets() {
+        const listEl = document.getElementById("datasetsList");
+        const selectEl = document.getElementById("datasetSelect");
+        try {
+            const res = await fetch("/api/datasets");
+            const data = await res.json();
+            if (!data.datasets || data.datasets.length === 0) {
+                listEl.innerHTML = `<p style="color:#94a3b8; font-size:13px;">No datasets uploaded yet.</p>`;
+                selectEl.innerHTML = `<option value="">No dataset available</option>`;
+                return;
+            }
+            listEl.innerHTML = "";
+            selectEl.innerHTML = "";
+            data.datasets.forEach(ds => {
+                listEl.innerHTML += `
+                    <div class="item">
+                        <div style="display:flex; justify-content:space-between;">
+                            <strong>${ds.name}</strong>
+                            <span class="badge ${ds.status}">${ds.status.toUpperCase()}</span>
+                        </div>
+                        <div style="color:#94a3b8; font-size:12px; margin-top:4px;">
+                            Records: ${ds.record_count} ${ds.error_msg ? '| Error: ' + ds.error_msg : ''}
+                        </div>
+                    </div>`;
+                if (ds.status === "ready") {
+                    selectEl.innerHTML += `<option value="${ds.name}">${ds.name} (${ds.record_count} records)</option>`;
+                }
+            });
+        } catch (e) {
+            listEl.innerHTML = `<p style="color:#f87171;">Failed to load datasets.</p>`;
+        }
+    }
+
+    function toggleExpiry() {
+        const unlim = document.getElementById("isUnlimited").checked;
+        document.getElementById("expiryFields").classList.toggle("hidden", unlim);
+    }
+
+    async function generateApiKey() {
+        const payload = {
+            api_owner: document.getElementById("apiOwner").value.trim(),
+            branding: document.getElementById("branding").value.trim(),
+            dataset_name: document.getElementById("datasetSelect").value,
+            custom_key: document.getElementById("customKey").value.trim() || null,
+            unlimited: document.getElementById("isUnlimited").checked,
+            expiry_days: parseInt(document.getElementById("expiryDays").value) || 7,
+            expired_message: document.getElementById("expiredMessage").value.trim()
+        };
+
+        if (!payload.api_owner || !payload.branding || !payload.dataset_name) {
+            alert("Please fill Owner Name, Branding, and select a ready Dataset.");
+            return;
+        }
+
+        const outEl = document.getElementById("generatedKeyOutput");
+        try {
+            const res = await fetch("/api/keys/create", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || "Failed to create key");
+
+            const sampleUrl = `${window.location.origin}/api/custom/num-v2?key=${encodeURIComponent(data.api_key)}&num=9876543210`;
+            outEl.classList.remove("hidden");
+            outEl.innerHTML = `
+                <strong>✅ API Key Created!</strong><br><br>
+                <strong>Key:</strong> ${data.api_key}<br><br>
+                <strong>Live Endpoint URL:</strong><br>${sampleUrl}
+            `;
+        } catch (e) {
+            alert(e.message);
+        }
+    }
+</script>
+</body>
+  </html>
+  
