@@ -1,74 +1,54 @@
-import os
-from pathlib import Path
-from typing import Any, Dict, Optional
+import io
+import zipfile
+from typing import Optional
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import BaseModel
+app = FastAPI()
 
-app = FastAPI(title="SafeX API")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-BASE_DIR = Path(__file__).resolve().parent
-INDEX_FILE = BASE_DIR / "index.html"
+@app.post("/inspect-zip")
+async def inspect_zip(
+    zip_password: Optional[str] = Form(None),
+    file: UploadFile = File(...)
+):
+    if not file.filename.endswith(".zip"):
+        raise HTTPException(status_code=400, detail="Only .zip files are supported.")
+    
+    zip_bytes = await file.read()
+    password_bytes = zip_password.encode('utf-8') if zip_password else None
+    
+    file_info = []
+    
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), 'r') as zf:
+            for member in zf.infolist():
+                if member.is_dir() or member.filename.startswith('__MACOSX'):
+                    continue
+                file_info.append({
+                    "filename": member.filename,
+                    "size_bytes": member.file_size,
+                    "compressed_size": member.compress_size
+                })
+                
+            if not file_info:
+                raise HTTPException(status_code=400, detail="No valid files found in ZIP.")
+                    
+    except RuntimeError as e:
+        if "password" in str(e).lower():
+            raise HTTPException(status_code=401, detail="Incorrect ZIP password.")
+        raise HTTPException(status_code=400, detail="Archive error.")
+    except zipfile.BadZipFile:
+        raise HTTPException(status_code=400, detail="Corrupted ZIP file.")
 
-OWNER_SECURITY_CODE = "82949386037858894813"
-
-
-class LookupRequest(BaseModel):
-    query: str
-    lookup_type: Optional[str] = "mobile"
-
-
-class OwnerLoginRequest(BaseModel):
-    code: str
-
-
-@app.get("/", response_class=HTMLResponse)
-async def serve_dashboard():
-    if INDEX_FILE.exists():
-        return INDEX_FILE.read_text(encoding="utf-8")
-    return HTMLResponse(
-        content="<h1>SafeX API Running</h1>",
-        status_code=200,
-    )
-
-
-@app.get("/health")
-async def health_check():
-    return {"status": "ok", "service": "safexapi"}
-
-
-@app.post("/owner-login")
-async def owner_login(payload: OwnerLoginRequest):
-    if payload.code.strip() == OWNER_SECURITY_CODE:
-        return {"success": True, "message": "Access Granted"}
-    return JSONResponse(
-        status_code=401,
-        content={"success": False, "message": "Invalid Owner Code!"},
-    )
-
-
-@app.post("/api/lookup")
-async def lookup_endpoint(payload: LookupRequest):
     return {
-        "success": True,
-        "type": payload.lookup_type,
-        "query": payload.query,
-        "message": "Endpoint ready. Connect lookup logic.",
+        "status": "inspection_success",
+        "files": file_info
     }
-
-
-@app.exception_handler(Exception)
-async def unhandled_exception_handler(request: Request, exc: Exception):
-    return JSONResponse(
-        status_code=500,
-        content={"success": False, "error": str(exc)},
-    )
-
-
-if __name__ == "__main__":
-    import uvicorn
-
-    port = int(os.environ.get("PORT", 8080))
-    uvicorn.run("main:app", host="0.0.0.0", port=port)
     
